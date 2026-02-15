@@ -223,6 +223,7 @@ post {
 | **logPattern** | Regex pattern to filter relevant log lines          | `''` (no filtering) |
 | **language** | Language for the explanation                          | `'English'`         |
 | **customContext** | Additional instructions or context for the AI. Overrides global custom context if specified. | Uses global configuration |
+| **analyzeAllSteps** | Analyze all failed steps in parallel pipelines separately | `true` |
 
 ```groovy
 explainError(
@@ -237,6 +238,52 @@ explainError(
   '''
 )
 ```
+
+#### Parallel Pipeline Support
+
+When pipelines execute steps in parallel (without `failFast`), multiple steps may fail independently. By default (`analyzeAllSteps: true`), the plugin will:
+
+1. **Detect all failed steps** in the pipeline execution graph
+2. **Extract logs** from each individual failed step (not the mixed console output)
+3. **Generate separate AI explanations** for each failure
+4. **Display all explanations** organized by step name
+
+This provides more accurate root cause analysis compared to analyzing the mixed console output.
+
+```groovy
+pipeline {
+    agent any
+    stages {
+        stage('Parallel Tests') {
+            parallel {
+                stage('Unit Tests') {
+                    steps { sh 'make test-unit' }
+                }
+                stage('Integration Tests') {
+                    steps { sh 'make test-integration' }
+                }
+                stage('E2E Tests') {
+                    steps { sh 'make test-e2e' }
+                }
+            }
+        }
+    }
+    post {
+        failure {
+            // Each failed parallel branch gets its own explanation
+            explainError()
+        }
+    }
+}
+```
+
+To analyze only the first failed step (legacy behavior):
+
+```groovy
+explainError(analyzeAllSteps: false)
+```
+
+**Note:** Analyzing multiple failed steps will result in multiple API calls to your AI provider, which may increase costs and processing time.
 
 Output appears in the sidebar of the failed job.
 

@@ -6,7 +6,9 @@ import org.jenkinsci.plugins.workflow.flow.FlowExecution;
 import org.jenkinsci.plugins.workflow.graph.FlowNode;
 import org.jenkinsci.plugins.workflow.graph.FlowGraphWalker;
 import org.jenkinsci.plugins.workflow.actions.ErrorAction;
+import org.jenkinsci.plugins.workflow.actions.LabelAction;
 import org.jenkinsci.plugins.workflow.actions.LogAction;
+import org.jenkinsci.plugins.workflow.actions.ThreadNameAction;
 import hudson.console.AnnotatedLargeText;
 import hudson.console.ConsoleNote;
 import hudson.model.Run;
@@ -18,9 +20,11 @@ import java.io.StringReader;
 import java.io.StringWriter;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.LinkedList;
 import java.util.logging.Logger;
 import java.util.List;
+import java.util.Set;
 
 /**
  * Utility for extracting log lines related to a failing build or pipeline step
@@ -137,6 +141,157 @@ public class PipelineLogExtractor {
         } else {
             url = rootUrl + run.getUrl() + "console";
         }
+    }
+
+    /**
+     * Builds a URL for a specific node.
+     *
+     * @param nodeId the flow node ID
+     * @return the URL pointing to the node's log
+     */
+    private String buildNodeUrl(String nodeId) {
+        String rootUrl = Jenkins.get().getRootUrl();
+        if (isGraphViewPluginAvailable) {
+            return rootUrl + run.getUrl() + URL_NAME + "?selected-node=" + nodeId;
+        } else {
+            return rootUrl + run.getUrl() + "execution/node/" + nodeId + "/log/";
+        }
+    }
+
+    /**
+     * Extracts information about ALL failed steps in a pipeline build.
+     * <p>
+     * This method is particularly useful for parallel pipeline executions where multiple
+     * steps may fail independently (e.g., when {@code failFast} is not set). It walks the
+     * entire flow graph and collects information about each unique failed step.
+     * </p>
+     * <p>
+     * For non-pipeline builds or when no specific failed steps are found, this method
+     * returns a single {@link FailedStepInfo} containing the overall build log.
+     * </p>
+     *
+     * @return a list of {@link FailedStepInfo} objects, one for each failed step found,
+     *         or a single entry with the overall build log if no specific failures are found
+     * @throws IOException if there is an error reading the build logs
+     */
+    public List<FailedStepInfo> getAllFailedSteps() throws IOException {
+        List<FailedStepInfo> failedSteps = new ArrayList<>();
+        Set<String> processedNodeIds = new HashSet<>();
+
+        if (this.run instanceof WorkflowRun) {
+            FlowExecution execution = ((WorkflowRun) this.run).getExecution();
+            if (execution != null) {
+                FlowGraphWalker walker = new FlowGraphWalker(execution);
+
+                for (FlowNode node : walker) {
+                    ErrorAction errorAction = node.getAction(ErrorAction.class);
+                    if (errorAction == null) {
+                        continue;
+                    }
+
+                    FlowNode originNode = ErrorAction.findOrigin(errorAction.getError(), execution);
+                    if (originNode == null) {
+                        continue;
+                    }
+
+                    if (processedNodeIds.contains(originNode.getId())) {
+                        continue;
+                    }
+
+                    LogAction logAction = originNode.getAction(LogAction.class);
+                    if (logAction == null) {
+                        continue;
+                    }
+
+                    AnnotatedLargeText<? extends FlowNode> logText = logAction.getLogText();
+                    List<String> logLines = readLimitedLog(logText, this.maxLines);
+                    if (logLines.isEmpty()) {
+                        continue;
+                    }
+
+                    processedNodeIds.add(originNode.getId());
+
+                    String displayName = getNodeDisplayName(originNode);
+                    String errorMessage = errorAction.getError() != null 
+                            ? errorAction.getError().getMessage() 
+                            : null;
+                    String nodeUrl = buildNodeUrl(originNode.getId());
+
+                    FailedStepInfo stepInfo = new FailedStepInfo(
+                            originNode.getId(),
+                            displayName,
+                            errorMessage,
+                            logLines,
+                            nodeUrl
+                    );
+
+                    failedSteps.add(stepInfo);
+                    LOGGER.fine("Found failed step: " + displayName + " (node " + originNode.getId() + ")");
+                }
+            }
+        }
+
+        // If no specific failed steps found, fall back to overall build log
+        if (failedSteps.isEmpty()) {
+            String consoleUrl = Jenkins.get().getRootUrl() + run.getUrl() + "console";
+            List<String> buildLog = run.getLog(maxLines);
+            FailedStepInfo fallbackInfo = new FailedStepInfo(
+                    "0",
+                    "Build Log",
+                    null,
+                    buildLog,
+                    consoleUrl
+            );
+            failedSteps.add(fallbackInfo);
+            setUrl("0");
+        } else if (failedSteps.size() == 1) {
+            // Set the main URL to the single failed step
+            setUrl(failedSteps.get(0).getNodeId());
+        } else {
+            // Multiple failures - set URL to the pipeline overview
+            setUrl("0");
+        }
+
+        LOGGER.fine("Found " + failedSteps.size() + " failed step(s) in build " + run.getDisplayName());
+        return failedSteps;
+    }
+
+    /**
+     * Extracts a human-readable display name for a flow node.
+     *
+     * @param node the flow node
+     * @return the display name, or "Unknown Step" if not determinable
+     */
+    private String getNodeDisplayName(FlowNode node) {
+        // Try to get a label from LabelAction (e.g., stage name)
+        LabelAction labelAction = node.getAction(LabelAction.class);
+        if (labelAction != null && labelAction.getDisplayName() != null) {
+            return labelAction.getDisplayName();
+        }
+
+        // Try ThreadNameAction for parallel branch names
+        ThreadNameAction threadAction = node.getAction(ThreadNameAction.class);
+        if (threadAction != null && threadAction.getThreadName() != null) {
+            return threadAction.getThreadName();
+        }
+
+        // Fall back to the node's display function name
+        String displayName = node.getDisplayFunctionName();
+        if (displayName != null && !displayName.isEmpty()) {
+            return displayName;
+        }
+
+        return "Unknown Step";
+    }
+
+    /**
+     * Checks if this build has multiple failed steps (parallel failures).
+     *
+     * @return true if there are multiple failed steps in this build
+     * @throws IOException if there is an error analyzing the build
+     */
+    public boolean hasMultipleFailures() throws IOException {
+        return getAllFailedSteps().size() > 1;
     }
 
     /**

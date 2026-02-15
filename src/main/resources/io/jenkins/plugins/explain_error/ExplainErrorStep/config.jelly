@@ -19,4 +19,9 @@
              description="Additional instructions or context for the AI. Overrides the global custom context if specified. Leave empty to use global configuration.">
         <f:textarea />
     </f:entry>
+
+    <f:entry title="Analyze All Failed Steps" field="analyzeAllSteps"
+             description="When enabled, analyzes all failed steps in parallel pipelines separately. When disabled, only the first failed step is analyzed.">
+        <f:checkbox default="true" />
+    </f:entry>
 </j:jelly>

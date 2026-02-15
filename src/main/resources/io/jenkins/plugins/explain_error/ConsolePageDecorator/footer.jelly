@@ -5,6 +5,7 @@
       <j:set var="enabled" value="${it.explainErrorEnabled}" />
       <j:set var="existingExplanation" value="${it.existingExplanation}" />
       <j:set var="hasExplanation" value="${existingExplanation != null}" />
+      <j:set var="hasMultipleSteps" value="${hasExplanation and existingExplanation.hasMultipleSteps()}" />
       <j:if test="${enabled or hasExplanation}">
         <script src="${rootURL}/plugin/explain-error/js/explain-error-footer.js" type="text/javascript"/>
         <j:set var="controls">
@@ -18,17 +19,47 @@
           </a>
         </j:set>
         <div id="explain-error-container" class="jenkins-hidden" data-run-url="${it.runUrl}" data-provider-name="${it.providerName}"
-             data-has-explanation="${hasExplanation}" data-plugin-enabled="${enabled}">
+             data-has-explanation="${hasExplanation}" data-plugin-enabled="${enabled}" data-has-multiple-steps="${hasMultipleSteps}">
           <l:card title="AI Error Explanation ${hasExplanation?'(' + existingExplanation.providerName + ')' : ''}" controls="${controls}">
             <div id="explain-error-spinner" class="jenkins-hidden">
               <l:spinner text="Analyzing error logs..."/>
             </div>
-            <pre id="explain-error-content" class="jenkins-!-margin-bottom-0 ${hasExplanation?'':'jenkins-hidden'}">${hasExplanation ? existingExplanation.explanation : ''}</pre>
-            <div class="jenkins-!-margin-top-3">
-              <a id="explain-error-url" href="${hasExplanation ? existingExplanation.urlString: ''}" class="jenkins-button jenkins-!-destructive-color  ${hasExplanation?'':'jenkins-hidden'}" target="_self" >
-                <l:icon src="symbol-warning-outline plugin-ionicons-api" class="icon-md" />
-                View failure output
-              </a>
+
+            <!-- Single explanation view -->
+            <div id="explain-error-single" class="${hasMultipleSteps?'jenkins-hidden':''}">
+              <pre id="explain-error-content" class="jenkins-!-margin-bottom-0 ${hasExplanation and !hasMultipleSteps?'':'jenkins-hidden'}">${hasExplanation and !hasMultipleSteps ? existingExplanation.explanation : ''}</pre>
+              <div class="jenkins-!-margin-top-3">
+                <a id="explain-error-url" href="${hasExplanation ? existingExplanation.urlString: ''}" class="jenkins-button jenkins-!-destructive-color ${hasExplanation and !hasMultipleSteps?'':'jenkins-hidden'}" target="_self">
+                  <l:icon src="symbol-warning-outline plugin-ionicons-api" class="icon-md" />
+                  ${%viewFailureOutput}
+                </a>
+              </div>
+            </div>
+
+            <!-- Multiple steps view -->
+            <div id="explain-error-multi" class="${hasMultipleSteps?'':'jenkins-hidden'}">
+              <j:if test="${hasMultipleSteps}">
+                <div class="jenkins-!-margin-bottom-2">
+                  <strong>${%foundFailedSteps(existingExplanation.failedStepCount)}</strong>
+                </div>
+                <j:forEach var="stepInfo" items="${existingExplanation.failedSteps}" varStatus="loop">
+                  <div class="eep-step-card jenkins-!-margin-bottom-3" data-node-id="${stepInfo.nodeId}">
+                    <div class="eep-step-header jenkins-!-font-weight-bold jenkins-!-margin-bottom-1">
+                      ${stepInfo.displayName}
+                      <j:if test="${stepInfo.errorMessage != null}">
+                        <span class="jenkins-!-color-danger jenkins-!-font-weight-normal"> - ${stepInfo.errorMessage}</span>
+                      </j:if>
+                    </div>
+                    <pre class="eep-step-explanation jenkins-!-margin-bottom-1">${stepInfo.explanation}</pre>
+                    <a href="${stepInfo.url}" class="jenkins-button jenkins-button--small jenkins-!-destructive-color" target="_self">
+                      <l:icon src="symbol-warning-outline plugin-ionicons-api" class="icon-sm" />
+                      ${%viewStepOutput}
+                    </a>
+                  </div>
+                </j:forEach>
+              </j:if>
+              <!-- Container for dynamically added steps -->
+              <div id="explain-error-steps-container"></div>
             </div>
           </l:card>
         </div>
