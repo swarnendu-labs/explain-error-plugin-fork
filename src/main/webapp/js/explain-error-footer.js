@@ -1,6 +1,5 @@
 document.addEventListener('DOMContentLoaded', function () {
   checkBuildStatusAndAddButton();
-  // Moved from the second DOMContentLoaded listener
   const container = document.getElementById('explain-error-container');
   const consoleOutput =
     document.querySelector('#out') ||
@@ -11,8 +10,11 @@ document.addEventListener('DOMContentLoaded', function () {
   }
 });
 
+let failedStepCount = 0;
+
 function checkBuildStatusAndAddButton() {
-  checkBuildStatus(function(buildingStatus) {
+  checkBuildStatus(function(buildingStatus, stepCount) {
+    failedStepCount = stepCount || 0;
     // Build status 2 is completed and it's UNSTABLE or FAILURE
     if (buildingStatus == 2) {
       // Build is completed, show the button
@@ -41,22 +43,20 @@ function checkBuildStatus(callback) {
   })
   .then(response => response.json())
   .then(data => {
-    callback(data.buildingStatus);
+    callback(data.buildingStatus, data.failedStepCount || 0);
   })
   .catch(error => {
     console.warn('Error checking build status:', error);
     // If check fails, assume build is complete and show button
-    callback(false);
+    callback(false, 0);
   });
 }
 
 function addExplainErrorButton() {
-  // Check if button already exists to prevent duplicates
   if (document.querySelector('.explain-error-btn')) {
     return;
   }
 
-  // Try to find buttons by their text content
   let buttonContainer = null;
   const downloadButtons = Array.from(document.querySelectorAll('a, button')).filter(el => 
     el.textContent && (
@@ -70,7 +70,6 @@ function addExplainErrorButton() {
     buttonContainer = downloadButtons[0].parentElement;
   }
 
-  // Fallback: find console output element
   const consoleOutput =
     document.querySelector('#out') ||
     document.querySelector('pre.console-output') ||
@@ -79,7 +78,6 @@ function addExplainErrorButton() {
   if (!consoleOutput && !buttonContainer) {
     console.warn('Console output element not found');
     setTimeout(function() {
-      // Only retry if the button doesn't exist yet and we're still on a console page
       if (!document.querySelector('.explain-error-btn')) {
         checkBuildStatusAndAddButton();
       }
@@ -90,20 +88,24 @@ function addExplainErrorButton() {
   const container = document.getElementById('explain-error-container');
   const providerName = container.dataset.providerName;
   const hasExplanation = container.dataset.hasExplanation === 'true';
+  const hasMultipleSteps = container.dataset.hasMultipleSteps === 'true';
   const enabled = container.dataset.pluginEnabled === 'true';
   if (!enabled && !hasExplanation) {
       return;
   }
-  const buttonText = 'Explain Error';
+
+  let buttonText = 'Explain Error';
+  if (failedStepCount > 1) {
+    buttonText = 'Explain ' + failedStepCount + ' Errors';
+  }
+
   const callback = hasExplanation ? showExistingExplanation : explainConsoleError;
   const explainBtn = createButton(buttonText, 'jenkins-button explain-error-btn', callback, providerName);
 
-  // If we found the button container, add our button there
   if (buttonContainer) {
     buttonContainer.insertBefore(explainBtn, buttonContainer.firstChild);
     Behaviour.applySubtree(buttonContainer, true);
   } else {
-    // Fallback: create a simple container above console output
     const container = document.createElement('div');
     container.className = 'explain-error-container';
     container.style.marginBottom = '10px';
@@ -131,7 +133,7 @@ function createButton(text, className, onClick, providerName) {
 
 function explainConsoleError() {
   // First, check if an explanation already exists
-    sendExplainRequest(false);
+    sendExplainRequest(false, true);
 }
 
 
@@ -151,14 +153,14 @@ Behaviour.specify(".eep-close-button", "ExplainErrorView", 0, function(e) {
 
 function generateNewExplanation() {
   clearExplanationContent();
-  sendExplainRequest(true); // Force new explanation
+  sendExplainRequest(true, true);
 }
 
 function cancelExplanation() {
   hideConfirmationDialog();
 }
 
-function sendExplainRequest(forceNew = false) {
+function sendExplainRequest(forceNew = false, analyzeAll = true) {
   const container = document.getElementById('explain-error-container');
   const basePath = container.dataset.runUrl
   const rootURL = document.head.getAttribute("data-rooturl");
@@ -168,8 +170,11 @@ function sendExplainRequest(forceNew = false) {
     "Content-Type": "application/x-www-form-urlencoded",
   });
 
-  // Add forceNew parameter if needed
-  const body = forceNew ? "forceNew=true" : "";
+  // Build request body
+  let body = "";
+  if (forceNew) body += "forceNew=true&";
+  if (analyzeAll) body += "analyzeAll=true";
+  body = body.replace(/&$/, "");
 
   showSpinner();
 
@@ -187,7 +192,11 @@ function sendExplainRequest(forceNew = false) {
   .then(json => {
     try {
       if (json.status == "success") {
-        showErrorExplanation(json.message, json.providerName, json.url);
+        if (json.multipleSteps && json.steps) {
+          showMultiStepExplanation(json.steps, json.providerName, json.url);
+        } else {
+          showErrorExplanation(json.message, json.providerName, json.url);
+        }
       }
       else {
         if (json.status == "warning") {
@@ -199,7 +208,7 @@ function sendExplainRequest(forceNew = false) {
         hideContainer();
       }
     } catch (e) {
-      notificationBar.show(`Error: ${error.message}`, notificationBar.ERROR);
+      notificationBar.show(`Error: ${e.message}`, notificationBar.ERROR);
     }
   })
   .catch(error => {
@@ -213,13 +222,77 @@ function showErrorExplanation(message, providerName, url) {
   const content = document.getElementById('explain-error-content');
   const urlString = document.getElementById('explain-error-url');
   const cardTitle = document.querySelector('.jenkins-card__title');
+  const singleView = document.getElementById('explain-error-single');
+  const multiView = document.getElementById('explain-error-multi');
+  
   cardTitle.firstChild.textContent = `AI Error Explanation (${providerName})`;
   container.classList.remove('jenkins-hidden');
   spinner.classList.add('jenkins-hidden');
+  
+  singleView.classList.remove('jenkins-hidden');
+  multiView.classList.add('jenkins-hidden');
+  
   content.textContent = message;
   content.classList.remove('jenkins-hidden');
   urlString.classList.remove('jenkins-hidden');
   urlString.href = url;
+}
+
+function showMultiStepExplanation(steps, providerName, overviewUrl) {
+  const container = document.getElementById('explain-error-container');
+  const spinner = document.getElementById('explain-error-spinner');
+  const cardTitle = document.querySelector('.jenkins-card__title');
+  const singleView = document.getElementById('explain-error-single');
+  const multiView = document.getElementById('explain-error-multi');
+  const stepsContainer = document.getElementById('explain-error-steps-container');
+  
+  cardTitle.firstChild.textContent = `AI Error Explanation (${providerName})`;
+  container.classList.remove('jenkins-hidden');
+  spinner.classList.add('jenkins-hidden');
+  
+  singleView.classList.add('jenkins-hidden');
+  multiView.classList.remove('jenkins-hidden');
+  
+  stepsContainer.innerHTML = '';
+  
+  const header = document.createElement('div');
+  header.className = 'jenkins-!-margin-bottom-2';
+  header.innerHTML = `<strong>Found ${steps.length} failed step(s):</strong>`;
+  stepsContainer.appendChild(header);
+  
+  steps.forEach(function(step) {
+    const stepCard = createStepCard(step);
+    stepsContainer.appendChild(stepCard);
+  });
+}
+
+function createStepCard(step) {
+  const card = document.createElement('div');
+  card.className = 'eep-step-card jenkins-!-margin-bottom-3';
+  card.dataset.nodeId = step.nodeId;
+  
+  const headerText = step.errorMessage 
+    ? `${step.displayName} <span class="jenkins-!-color-danger jenkins-!-font-weight-normal"> - ${escapeHtml(step.errorMessage)}</span>`
+    : step.displayName;
+  
+  card.innerHTML = `
+    <div class="eep-step-header jenkins-!-font-weight-bold jenkins-!-margin-bottom-1">
+      ${headerText}
+    </div>
+    <pre class="eep-step-explanation jenkins-!-margin-bottom-1">${escapeHtml(step.explanation || '(No explanation available)')}</pre>
+    <a href="${step.url}" class="jenkins-button jenkins-button--small jenkins-!-destructive-color" target="_self">
+      View step output
+    </a>
+  `;
+  
+  return card;
+}
+
+function escapeHtml(text) {
+  if (!text) return '';
+  const div = document.createElement('div');
+  div.textContent = text;
+  return div.innerHTML;
 }
 
 function showSpinner() {
@@ -236,6 +309,14 @@ function hideContainer() {
 
 function clearExplanationContent() {
   const content = document.getElementById('explain-error-content');
+  const stepsContainer = document.getElementById('explain-error-steps-container');
+  
+  if (content) {
     content.classList.add('jenkins-hidden');
     content.textContent = '';
+  }
+  
+  if (stepsContainer) {
+    stepsContainer.innerHTML = '';
+  }
 }

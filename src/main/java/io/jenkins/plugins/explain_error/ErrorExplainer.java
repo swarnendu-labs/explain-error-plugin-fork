@@ -9,6 +9,7 @@ import hudson.model.TaskListener;
 import hudson.util.LogTaskListener;
 import io.jenkins.plugins.explain_error.provider.BaseAIProvider;
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.logging.Level;
 import java.util.logging.Logger;
@@ -40,31 +41,24 @@ public class ErrorExplainer {
     public String explainError(Run<?, ?> run, TaskListener listener, String logPattern, int maxLines, String language, String customContext) {
         String jobInfo = run != null ? ("[" + run.getParent().getFullName() + " #" + run.getNumber() + "]") : "[unknown]";
         try {
-            // Check if explanation is enabled (folder-level or global)
             if (!isExplanationEnabled(run)) {
                 listener.getLogger().println("AI error explanation is disabled.");
                 return null;
             }
 
-            // Resolve provider (folder-level first, then global)
-            BaseAIProvider provider = resolveProvider(run);
+            BaseAIProvider provider = resolveProvider(run);;
             if (provider == null) {
                 listener.getLogger().println("No AI provider configured.");
                 return null;
             }
 
-            // Extract error logs
             String errorLogs = extractErrorLogs(run, logPattern, maxLines);
-
-            // Use step-level customContext if provided, otherwise fallback to global
             String effectiveCustomContext = StringUtils.isNotBlank(customContext) ? customContext : GlobalConfigurationImpl.get().getCustomContext();
 
-            // Get AI explanation
             try {
                 String explanation = provider.explainError(errorLogs, listener, language, effectiveCustomContext);
                 LOGGER.fine(jobInfo + " AI error explanation succeeded.");
 
-                // Store explanation in build action
                 ErrorExplanationAction action = new ErrorExplanationAction(explanation, urlString, errorLogs, provider.getProviderName());
                 run.addOrReplaceAction(action);
                 
@@ -74,7 +68,6 @@ public class ErrorExplainer {
                 return null;
             }
 
-            // Explanation is now available on the job page, no need to clutter console output
 
         } catch (IOException e) {
             LOGGER.severe(jobInfo + " Failed to explain error: " + e.getMessage());
@@ -89,7 +82,6 @@ public class ErrorExplainer {
         this.urlString = logExtractor.getUrl();
 
         if (StringUtils.isBlank(logPattern)) {
-            // Return last few lines if no pattern specified
             return String.join("\n", logLines);
         }
 
@@ -132,6 +124,137 @@ public class ErrorExplainer {
         run.save();
 
         return action;
+    }
+
+    /**
+     * Explains all failed steps in a pipeline build.
+     * <p>
+     * This method is designed for parallel pipeline executions where multiple steps may fail
+     * independently. It extracts logs from each failed step and generates AI explanations
+     * for each one.
+     * </p>
+     *
+     * @param run          the build run to analyze
+     * @param listener     the task listener for logging
+     * @param logPattern   optional regex pattern to filter log lines
+     * @param maxLines     maximum number of log lines to extract per step
+     * @param language     optional language for the explanation
+     * @param customContext optional custom context for the AI
+     * @return a list of FailedStepInfo objects with explanations populated
+     */
+    public List<FailedStepInfo> explainAllFailedSteps(
+            Run<?, ?> run,
+            TaskListener listener,
+            String logPattern,
+            int maxLines,
+            String language,
+            String customContext) {
+
+        String jobInfo = run != null ? ("[" + run.getParent().getFullName() + " #" + run.getNumber() + "]") : "[unknown]";
+        List<FailedStepInfo> results = new ArrayList<>();
+
+        try {
+            if (!isExplanationEnabled(run)) {
+                listener.getLogger().println("AI error explanation is disabled.");
+                return results;
+            }
+
+            BaseAIProvider provider = resolveProvider(run);;
+            if (provider == null) {
+                listener.getLogger().println("No AI provider configured.");
+                return results;
+            }
+
+            PipelineLogExtractor logExtractor = new PipelineLogExtractor(run, maxLines);
+            List<FailedStepInfo> failedSteps = logExtractor.getAllFailedSteps();
+            this.urlString = logExtractor.getUrl();
+
+            if (failedSteps.isEmpty()) {
+                listener.getLogger().println("No failed steps found to explain.");
+                return results;
+            }
+
+            String effectiveCustomContext = StringUtils.isNotBlank(customContext) 
+                    ? customContext 
+                    : GlobalConfigurationImpl.get().getCustomContext();
+
+            listener.getLogger().println("Found " + failedSteps.size() + " failed step(s) to analyze.");
+
+            for (FailedStepInfo stepInfo : failedSteps) {
+                try {
+                    String errorLogs = filterLogs(stepInfo.getLogContent(), logPattern);
+
+                    if (StringUtils.isBlank(errorLogs)) {
+                        LOGGER.fine("Skipping step " + stepInfo.getDisplayName() + " - no matching log content");
+                        continue;
+                    }
+
+                    String stepContext = String.format(
+                            "This error occurred in the pipeline step '%s' (node ID: %s).%s",
+                            stepInfo.getDisplayName(),
+                            stepInfo.getNodeId(),
+                            stepInfo.getErrorMessage() != null 
+                                    ? " Error: " + stepInfo.getErrorMessage() 
+                                    : ""
+                    );
+
+                    String fullContext = StringUtils.isNotBlank(effectiveCustomContext)
+                            ? effectiveCustomContext + "\n\n" + stepContext
+                            : stepContext;
+
+                    String explanation = provider.explainError(errorLogs, listener, language, fullContext);
+                    stepInfo.setExplanation(explanation);
+
+                    LOGGER.fine(jobInfo + " Explained step: " + stepInfo.getDisplayName());
+                    results.add(stepInfo);
+
+                } catch (ExplanationException ee) {
+                    listener.getLogger().println("Failed to explain step " + stepInfo.getDisplayName() + ": " + ee.getMessage());
+                    LOGGER.warning(jobInfo + " Failed to explain step " + stepInfo.getDisplayName() + ": " + ee.getMessage());
+                }
+            }
+
+            if (!results.isEmpty()) {
+                ErrorExplanationAction action = new ErrorExplanationAction(
+                        results,
+                        urlString,
+                        provider.getProviderName()
+                );
+                run.addOrReplaceAction(action);
+            }
+
+            LOGGER.fine(jobInfo + " Successfully explained " + results.size() + " of " + failedSteps.size() + " failed step(s).");
+
+        } catch (IOException e) {
+            LOGGER.severe(jobInfo + " Failed to explain errors: " + e.getMessage());
+            listener.getLogger().println(jobInfo + " Failed to explain errors: " + e.getMessage());
+        }
+
+        return results;
+    }
+
+    /**
+     * Filters log content using a regex pattern.
+     *
+     * @param logContent the original log content
+     * @param logPattern the regex pattern to match, or null to return all content
+     * @return filtered log content or original if no pattern specified
+     */
+    private String filterLogs(String logContent, String logPattern) {
+        if (StringUtils.isBlank(logPattern)) {
+            return logContent;
+        }
+
+        Pattern pattern = Pattern.compile(logPattern, Pattern.CASE_INSENSITIVE);
+        StringBuilder filtered = new StringBuilder();
+
+        for (String line : logContent.split("\n")) {
+            if (pattern.matcher(line).find()) {
+                filtered.append(line).append("\n");
+            }
+        }
+
+        return filtered.toString();
     }
 
     /**

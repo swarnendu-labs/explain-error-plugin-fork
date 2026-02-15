@@ -3,6 +3,7 @@ package io.jenkins.plugins.explain_error;
 import hudson.Extension;
 import hudson.model.Run;
 import hudson.model.TaskListener;
+import java.util.List;
 import java.util.Set;
 import org.jenkinsci.plugins.workflow.steps.Step;
 import org.jenkinsci.plugins.workflow.steps.StepContext;
@@ -14,6 +15,11 @@ import org.kohsuke.stapler.DataBoundSetter;
 
 /**
  * Pipeline step to explain errors using AI.
+ * <p>
+ * This step can analyze build failures and provide AI-generated explanations.
+ * When {@code analyzeAllSteps} is enabled, it will detect and explain all failed
+ * steps in parallel pipeline executions.
+ * </p>
  */
 public class ExplainErrorStep extends Step {
 
@@ -21,12 +27,14 @@ public class ExplainErrorStep extends Step {
     private int maxLines;
     private String language;
     private String customContext;
+    private boolean analyzeAllSteps;
 
     @DataBoundConstructor
     public ExplainErrorStep() {
         this.logPattern = "";
         this.maxLines = 100;
         this.language = "";
+        this.analyzeAllSteps = true; // Default to analyzing all failed steps
     }
 
     public String getLogPattern() {
@@ -63,6 +71,30 @@ public class ExplainErrorStep extends Step {
     @DataBoundSetter
     public void setCustomContext(String customContext) {
         this.customContext = customContext != null ? customContext : "";
+    }
+
+    /**
+     * Returns whether all failed steps should be analyzed in parallel pipelines.
+     *
+     * @return true if all failed steps should be analyzed
+     */
+    public boolean isAnalyzeAllSteps() {
+        return analyzeAllSteps;
+    }
+
+    /**
+     * Sets whether to analyze all failed steps in parallel pipelines.
+     * <p>
+     * When enabled, the step will detect all failed steps in a parallel execution
+     * and generate individual explanations for each one. When disabled, only the
+     * first failed step will be analyzed.
+     * </p>
+     *
+     * @param analyzeAllSteps true to analyze all failed steps
+     */
+    @DataBoundSetter
+    public void setAnalyzeAllSteps(boolean analyzeAllSteps) {
+        this.analyzeAllSteps = analyzeAllSteps;
     }
 
     @Override
@@ -105,9 +137,44 @@ public class ExplainErrorStep extends Step {
             TaskListener listener = getContext().get(TaskListener.class);
 
             ErrorExplainer explainer = new ErrorExplainer();
-            String explanation = explainer.explainError(run, listener, step.getLogPattern(), step.getMaxLines(), step.getLanguage(), step.getCustomContext());
 
-            return explanation;
+            if (step.isAnalyzeAllSteps()) {
+                // Use the new multi-step analysis
+                List<FailedStepInfo> results = explainer.explainAllFailedSteps(
+                        run,
+                        listener,
+                        step.getLogPattern(),
+                        step.getMaxLines(),
+                        step.getLanguage(),
+                        step.getCustomContext()
+                );
+
+                if (results.isEmpty()) {
+                    return null;
+                }
+
+                // Return combined explanation or single explanation
+                if (results.size() == 1) {
+                    return results.get(0).getExplanation();
+                } else {
+                    StringBuilder combined = new StringBuilder();
+                    for (FailedStepInfo stepInfo : results) {
+                        combined.append("=== ").append(stepInfo.getDisplayName()).append(" ===\n");
+                        combined.append(stepInfo.getExplanation()).append("\n\n");
+                    }
+                    return combined.toString().trim();
+                }
+            } else {
+                // Use legacy single-step analysis
+                return explainer.explainError(
+                        run,
+                        listener,
+                        step.getLogPattern(),
+                        step.getMaxLines(),
+                        step.getLanguage(),
+                        step.getCustomContext()
+                );
+            }
         }
     }
 }

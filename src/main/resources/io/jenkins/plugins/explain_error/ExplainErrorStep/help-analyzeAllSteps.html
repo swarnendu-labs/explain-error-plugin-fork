@@ -1,0 +1,26 @@
+When enabled, this option tells the plugin to analyze <strong>all</strong> failed steps in a pipeline 
+build, rather than just the first one found. This is particularly useful for:
+
+<ul>
+  <li><strong>Parallel pipelines</strong>: When multiple branches execute in parallel without <code>failFast</code>, 
+      multiple steps may fail independently. Each failure gets its own AI explanation.</li>
+  <li><strong>Complex pipelines</strong>: When a pipeline has multiple sequential failures before aborting, 
+      you can see explanations for each error.</li>
+</ul>
+
+<h4>How it works:</h4>
+<ul>
+  <li>The plugin walks the pipeline's flow graph to identify all nodes that threw errors</li>
+  <li>For each unique failed step, it extracts the step's log output</li>
+  <li>The AI generates a separate explanation for each failed step</li>
+  <li>All explanations are displayed together on the Error Explanation page</li>
+</ul>
+
+<h4>Considerations:</h4>
+<ul>
+  <li><strong>API costs</strong>: Multiple failures means multiple API calls to your AI provider</li>
+  <li><strong>Processing time</strong>: More failures = longer total analysis time</li>
+  <li><strong>Default</strong>: Enabled (analyze all failed steps)</li>
+</ul>
+
+<p>Set to <code>false</code> to only analyze the first failed step, matching the legacy behavior.</p>
