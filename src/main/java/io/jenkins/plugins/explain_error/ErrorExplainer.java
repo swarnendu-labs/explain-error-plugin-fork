@@ -46,7 +46,7 @@ public class ErrorExplainer {
                 return null;
             }
 
-            BaseAIProvider provider = resolveProvider(run);;
+            BaseAIProvider provider = resolveProvider(run);
             if (provider == null) {
                 listener.getLogger().println("No AI provider configured.");
                 return null;
@@ -159,7 +159,7 @@ public class ErrorExplainer {
                 return results;
             }
 
-            BaseAIProvider provider = resolveProvider(run);;
+            BaseAIProvider provider = resolveProvider(run);
             if (provider == null) {
                 listener.getLogger().println("No AI provider configured.");
                 return results;
